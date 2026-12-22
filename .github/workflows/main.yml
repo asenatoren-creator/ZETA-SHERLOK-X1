@@ -12,29 +12,28 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     steps:
-      - name: Checkout project
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 1
-          persist-credentials: true
-
-      - name: Check project files
+      - name: Checkout SHA256 repository
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          echo "Repository files:"
-          ls -la
-          test -f ZETA_SHERLOCK_X_project.zip
+          git clone \
+            --object-format=sha256 \
+            --depth 1 \
+            --branch main \
+            https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git \
+            source
 
       - name: Extract project
         run: |
+          cd source
           unzip -o ZETA_SHERLOCK_X_project.zip
-          test -f ZETA_SHERLOCK_X/buildozer.spec
           test -f ZETA_SHERLOCK_X/main.py
+          test -f ZETA_SHERLOCK_X/buildozer.spec
 
-      - name: Install system dependencies
+      - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -55,7 +54,7 @@ jobs:
           pip install buildozer cython
 
       - name: Build APK
-        working-directory: ZETA_SHERLOCK_X
+        working-directory: source/ZETA_SHERLOCK_X
         run: |
           buildozer android debug
 
@@ -63,7 +62,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ZETA-SHERLOCK-X-APK
-          path: ZETA_SHERLOCK_X/bin/*.apk
+          path: source/ZETA_SHERLOCK_X/bin/*.apk
           if-no-files-found: error
           retention-days: 7
           
