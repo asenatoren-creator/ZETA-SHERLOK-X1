@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
-      - name: Install system dependencies
+      - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -60,21 +60,19 @@ jobs:
           archives = list(source.rglob("*.zip"))
 
           if not archives:
-              raise SystemExit("ERROR: ZIP archive with application not found")
+              raise SystemExit("ERROR: ZIP archive not found")
 
           for archive in archives:
               print("Extracting:", archive)
               with zipfile.ZipFile(archive) as z:
                   z.extractall(app)
 
-          # Extract nested ZIP archives, if present.
           for _ in range(5):
               nested = list(app.rglob("*.zip"))
               if not nested:
                   break
 
               for archive in nested:
-                  print("Extracting nested archive:", archive)
                   target = archive.parent / (archive.stem + "_extracted")
                   target.mkdir(exist_ok=True)
 
@@ -86,9 +84,10 @@ jobs:
           if not specs:
               raise SystemExit("ERROR: buildozer.spec not found")
 
-          print("Project found:", specs[0].parent)
-          with open("project_path.txt", "w") as f:
-              f.write(str(specs[0].parent))
+          project = specs[0].parent
+          print("Project:", project)
+
+          Path("project_path.txt").write_text(str(project))
           PY
 
       - name: Locate project
@@ -96,10 +95,10 @@ jobs:
           PROJECT=$(cat project_path.txt)
           echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
 
-          if [ ! -f "$PROJECT/main.py" ]; then
-            echo "ERROR: main.py not found in $PROJECT"
+          test -f "$PROJECT/main.py" || {
+            echo "ERROR: main.py not found"
             exit 1
-          fi
+          }
 
       - name: Configure Buildozer
         run: |
@@ -112,53 +111,50 @@ jobs:
           path = Path("buildozer.spec")
           text = path.read_text(encoding="utf-8")
 
-          # Remove the known duplicate [app] header.
-          text = text.replace(
-              "\n[app]\n# Android network access",
-              "\n# Android network access"
+          text = re.sub(
+              r"(?m)^android\.api\s*=.*$",
+              "android.api = 34",
+              text
           )
 
-          def set_option(text, key, value):
-              pattern = rf"(?m)^{re.escape(key)}\s*=.*$"
-
-              if re.search(pattern, text):
-                  return re.sub(pattern, f"{key} = {value}", text)
-
-              app_section = re.search(r"(?m)^\[app\]\s*$", text)
-              if not app_section:
-                  raise SystemExit("ERROR: [app] section not found")
-
-              next_section = re.search(
-                  r"(?m)^\[.+\]\s*$",
-                  text[app_section.end():]
-              )
-
-              insert_at = (
-                  app_section.end() + next_section.start()
-                  if next_section else len(text)
-              )
-
-              return (
-                  text[:insert_at].rstrip()
-                  + f"\n{key} = {value}\n"
-                  + text[insert_at:]
-              )
-
-          text = set_option(text, "android.api", "34")
-          text = set_option(
-              text,
-              "android.build_tools_version",
-              "35.0.0"
+          text = re.sub(
+              r"(?m)^android\.minapi\s*=.*$",
+              "android.minapi = 23",
+              text
           )
-          text = set_option(
-              text,
-              "android.accept_sdk_license",
-              "True"
+
+          text = re.sub(
+              r"(?m)^android\.ndk\s*=.*$",
+              "android.ndk = 27c",
+              text
           )
+
+          text = re.sub(
+              r"(?m)^android\.build_tools_version\s*=.*$",
+              "android.build_tools_version = 35.0.0",
+              text
+          )
+
+          text = re.sub(
+              r"(?m)^android\.accept_sdk_license\s*=.*$",
+              "android.accept_sdk_license = True",
+              text
+          )
+
+          for key, value in {
+              "android.api": "34",
+              "android.minapi": "23",
+              "android.ndk": "27c",
+              "android.build_tools_version": "35.0.0",
+              "android.accept_sdk_license": "True"
+          }.items():
+              if not re.search(
+                  rf"(?m)^{re.escape(key)}\s*=",
+                  text
+              ):
+                  text += f"\n{key} = {value}\n"
 
           path.write_text(text, encoding="utf-8")
-
-          print("Buildozer configuration:")
           print(text)
           PY
 
@@ -170,14 +166,37 @@ jobs:
             "buildozer==1.5.0"
 
       - name: Build Android APK
+        continue-on-error: true
         run: |
           cd "$PROJECT"
-          buildozer android debug
+
+          set +e
+          buildozer -v android debug 2>&1 | tee build.log
+          RESULT=${PIPESTATUS[0]}
+
+          echo "BUILD_EXIT_CODE=$RESULT"
+
+          echo "===== LAST ERRORS ====="
+          grep -inE \
+            "error:|exception|failed|fatal|traceback|not found" \
+            build.log | tail -80 || true
+
+          exit "$RESULT"
 
       - name: Upload APK
+        if: success()
         uses: actions/upload-artifact@v6
         with:
           name: ZETA-SHERLOCK-X-APK
           path: ${{ env.PROJECT }}/bin/*.apk
           if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload diagnostic log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ZETA-DIAGNOSTIC-LOG
+          path: ${{ env.PROJECT }}/build.log
+          if-no-files-found: warn
           retention-days: 30
