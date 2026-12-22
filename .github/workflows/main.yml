@@ -1,4 +1,3 @@
-
 name: Build ZETA SHERLOCK X APK
 
 on:
@@ -15,29 +14,30 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-      - name: Checkout SHA256 repository
+      - name: Download repository archive
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git clone \
-            --object-format=sha256 \
-            --depth 1 \
-            --branch main \
-            https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git \
-            source
+          mkdir source
+          curl -L \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/zipball/${GITHUB_SHA}" \
+            -o source.zip
+          unzip -q source.zip -d source
 
-      - name: Extract project
+      - name: Locate project
         run: |
-          cd source
-          unzip -o ZETA_SHERLOCK_X_project.zip
-          test -f ZETA_SHERLOCK_X/main.py
-          test -f ZETA_SHERLOCK_X/buildozer.spec
+          PROJECT=$(find source -name buildozer.spec -printf '%h\n' | head -n 1)
+          test -n "$PROJECT"
+          echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
+          test -f "$PROJECT/main.py"
 
-      - name: Install dependencies
+      - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            git zip unzip openjdk-17-jdk \
+            git zip unzip curl openjdk-17-jdk \
             python3-pip python3-venv \
             build-essential autoconf libtool \
             pkg-config zlib1g-dev libncurses5-dev \
@@ -54,15 +54,15 @@ jobs:
           pip install buildozer cython
 
       - name: Build APK
-        working-directory: source/ZETA_SHERLOCK_X
         run: |
+          cd "$PROJECT"
           buildozer android debug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: ZETA-SHERLOCK-X-APK
-          path: source/ZETA_SHERLOCK_X/bin/*.apk
+          path: source/**/bin/*.apk
           if-no-files-found: error
           retention-days: 7
           
