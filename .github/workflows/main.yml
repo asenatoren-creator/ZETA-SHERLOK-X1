@@ -69,6 +69,7 @@ jobs:
 
           for _ in range(5):
               nested = list(app.rglob("*.zip"))
+
               if not nested:
                   break
 
@@ -100,6 +101,11 @@ jobs:
             exit 1
           }
 
+          test -f "$PROJECT/buildozer.spec" || {
+            echo "ERROR: buildozer.spec not found"
+            exit 1
+          }
+
       - name: Fix Buildozer configuration
         run: |
           cd "$PROJECT"
@@ -112,7 +118,7 @@ jobs:
           path = Path("buildozer.spec")
           lines = path.read_text(encoding="utf-8-sig").splitlines()
 
-          # Удаляем повторные заголовки [app], сохраняя их содержимое.
+          # Удаляем повторные заголовки [app].
           result = []
           app_found = False
 
@@ -121,6 +127,7 @@ jobs:
                   if app_found:
                       print("Removed duplicate [app] section header")
                       continue
+
                   app_found = True
 
               result.append(line)
@@ -130,7 +137,7 @@ jobs:
 
           text = "\n".join(result) + "\n"
 
-          # Удаляем дублирующиеся параметры внутри [app].
+          # Удаляем повторяющиеся параметры внутри [app].
           section = None
           seen = set()
           cleaned = []
@@ -159,10 +166,10 @@ jobs:
 
           text = "\n".join(cleaned) + "\n"
 
-          # Обновляем параметры Android.
+          # Настройки Android.
           settings = {
               "android.api": "34",
-              "android.minapi": "23",
+              "android.minapi": "24",
               "android.ndk": "27c",
               "android.build_tools_version": "35.0.0",
               "android.accept_sdk_license": "True",
@@ -174,7 +181,7 @@ jobs:
           )
 
           if not section_match:
-              raise SystemExit("ERROR: [app] section missing after cleanup")
+              raise SystemExit("ERROR: [app] section missing")
 
           next_section = re.search(
               r"(?m)^\[[^\]]+\]\s*$",
@@ -209,25 +216,32 @@ jobs:
 
           path.write_text(text, encoding="utf-8")
 
-          # Проверяем, что конфигурация читается.
+          # Проверяем конфигурацию.
           parser = configparser.ConfigParser(
               interpolation=None,
               strict=True
           )
+
           parser.read_string(text)
 
           if not parser.has_section("app"):
               raise SystemExit("ERROR: app section validation failed")
 
-          print("Buildozer configuration repaired successfully.")
-          print("Sections:", parser.sections())
+          print("\nBuildozer configuration repaired.")
           print("Android API:", parser.get("app", "android.api"))
+          print("Android minimum API:", parser.get("app", "android.minapi"))
           print("Android NDK:", parser.get("app", "android.ndk"))
+
+          if parser.get("app", "android.minapi") != "24":
+              raise SystemExit("ERROR: android.minapi must be 24")
+
+          print("\nConfiguration validation successful.")
           PY
 
       - name: Install Buildozer
         run: |
           python -m pip install --upgrade pip setuptools wheel
+
           python -m pip install \
             "Cython==0.29.36" \
             "buildozer==1.5.0"
@@ -236,8 +250,26 @@ jobs:
         id: build
         run: |
           cd "$PROJECT"
+
           set -o pipefail
+
           buildozer -v android debug 2>&1 | tee build.log
+
+      - name: Check APK
+        if: steps.build.outcome == 'success'
+        run: |
+          echo "Checking generated APK..."
+
+          find "$PROJECT/bin" -type f -name "*.apk" -print
+
+          APK_COUNT=$(find "$PROJECT/bin" -type f -name "*.apk" | wc -l)
+
+          if [ "$APK_COUNT" -eq 0 ]; then
+            echo "ERROR: APK was not generated"
+            exit 1
+          fi
+
+          echo "APK successfully generated."
 
       - name: Upload APK
         if: steps.build.outcome == 'success'
@@ -253,6 +285,6 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: ZETA-DIAGNOSTIC-LOG
-          path: ${{ env.PROJECT }}/build.log
+          path: app/**/build.log
           if-no-files-found: warn
           retention-days: 30
