@@ -7,28 +7,42 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-22.04
 
     steps:
       - name: Checkout project
-  uses: actions/checkout@v4
-  with:
-    ref: main
-    fetch-depth: 1
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: true
+
+      - name: Check project files
+        run: |
+          echo "Repository files:"
+          ls -la
+          test -f ZETA_SHERLOCK_X_project.zip
 
       - name: Extract project
         run: |
           unzip -o ZETA_SHERLOCK_X_project.zip
+          test -f ZETA_SHERLOCK_X/buildozer.spec
+          test -f ZETA_SHERLOCK_X/main.py
 
-      - name: Install dependencies
+      - name: Install system dependencies
         run: |
-          sudo apt update
-          sudo apt install -y git zip unzip openjdk-17-jdk \
-            python3-pip python3-venv build-essential \
-            autoconf libtool pkg-config zlib1g-dev \
-            libncurses5-dev libffi-dev libssl-dev cmake
+          sudo apt-get update
+          sudo apt-get install -y \
+            git zip unzip openjdk-17-jdk \
+            python3-pip python3-venv \
+            build-essential autoconf libtool \
+            pkg-config zlib1g-dev libncurses5-dev \
+            libffi-dev libssl-dev cmake
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -40,15 +54,15 @@ jobs:
           python -m pip install --upgrade pip setuptools wheel
           pip install buildozer cython
 
-      - name: Build Android APK
+      - name: Build APK
+        working-directory: ZETA_SHERLOCK_X
         run: |
-          cd ZETA_SHERLOCK_X
           buildozer android debug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: ZETA-SHERLOCK-X-debug-apk
+          name: ZETA-SHERLOCK-X-APK
           path: ZETA_SHERLOCK_X/bin/*.apk
           if-no-files-found: error
           retention-days: 7
