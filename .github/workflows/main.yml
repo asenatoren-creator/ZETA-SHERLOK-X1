@@ -8,122 +8,131 @@ on:
 
 permissions:
   contents: read
+  actions: write
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
 
     steps:
-      - name: Download repository
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p source app
-
-          curl -fL \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/zipball/refs/heads/main" \
-            -o repository.zip
-
-          unzip -q repository.zip -d source
-
-      - name: Extract application project
-        run: |
-          python3 <<'PY'
-          import zipfile
-          from pathlib import Path
-
-          source = Path("source")
-          app = Path("app")
-          app.mkdir(exist_ok=True)
-
-          archives = list(source.rglob("*.zip"))
-
-          if not archives:
-              raise SystemExit("ERROR: ZIP archive not found")
-
-          for archive in archives:
-              print("Extracting:", archive.name)
-              with zipfile.ZipFile(archive) as z:
-                  z.extractall(app)
-
-          for _ in range(5):
-              nested = list(app.rglob("*.zip"))
-              if not nested:
-                  break
-              for archive in nested:
-                  print("Extracting nested:", archive.name)
-                  with zipfile.ZipFile(archive) as z:
-                      z.extractall(app)
-                  archive.unlink()
-
-          specs = list(app.rglob("buildozer.spec"))
-
-          if not specs:
-              print("Files found:")
-              for p in app.rglob("*"):
-                  if p.is_file():
-                      print(p)
-              raise SystemExit("ERROR: buildozer.spec not found")
-
-          project = specs[0].parent
-          print("Project:", project)
-
-          if not (project / "main.py").is_file():
-              raise SystemExit("ERROR: main.py not found")
-
-          spec = specs[0]
-          content = spec.read_text()
-          content = content.replace(
-              "\n[app]\n# Android network access",
-              "\n# Android network access"
-          )
-          content = content.replace(
-              "android.api = 35",
-              "android.api = 34"
-          )
-          spec.write_text(content)
-
-          with open("project_path.txt", "w") as f:
-              f.write(str(project))
-
-          print("Project extracted successfully")
-          PY
-
-          echo "PROJECT=$(cat project_path.txt)" >> "$GITHUB_ENV"
-
       - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            git zip unzip curl \
-            openjdk-17-jdk \
+            git zip unzip openjdk-17-jdk \
             python3-pip python3-venv \
             build-essential autoconf libtool \
-            pkg-config zlib1g-dev \
-            libncurses5-dev libffi-dev \
-            libssl-dev cmake
+            pkg-config zlib1g-dev libncurses5-dev \
+            libncursesw5-dev libtinfo5 cmake
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.11"
+
+      - name: Download project
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p source app
+          curl -L \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/zipball/${GITHUB_SHA}" \
+            -o source.zip
+          unzip -q source.zip -d source
+
+          find source -type f -name "*.zip" -print0 |
+          while IFS= read -r -d '' file; do
+            unzip -oq "$file" -d app
+          done
+
+          find app -type f -name "buildozer.spec" -print
+
+      - name: Locate Android project
+        run: |
+          SPEC=$(find app -name buildozer.spec -print -quit)
+          if [ -z "$SPEC" ]; then
+            echo "ERROR: buildozer.spec not found"
+            exit 1
+          fi
+
+          echo "PROJECT=$(dirname "$SPEC")" >> "$GITHUB_ENV"
+
+      - name: Configure Buildozer
+        run: |
+          cd "$PROJECT"
+
+          python - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("buildozer.spec")
+          text = p.read_text(encoding="utf-8")
+
+          text = re.sub(
+              r"(?m)^android\.api\s*=.*$",
+              "android.api = 34",
+              text
+          )
+
+          text = re.sub(
+              r"(?m)^android\.build_tools_version\s*=.*$",
+              "android.build_tools_version = 35.0.0",
+              text
+          )
+
+          text = re.sub(
+              r"(?m)^android.accept_sdk_license\s*=.*$",
+              "android.accept_sdk_license = True",
+              text
+          )
+
+          if "android.api =" not in text:
+              text += "\nandroid.api = 34\n"
+
+          if "android.build_tools_version =" not in text:
+              text += "\nandroid.build_tools_version = 35.0.0\n"
+
+          if "android.accept_sdk_license =" not in text:
+              text += "\nandroid.accept_sdk_license = True\n"
+
+          p.write_text(text, encoding="utf-8")
+          PY
+
+          cat buildozer.spec
 
       - name: Install Buildozer
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          pip install buildozer cython==0.29.36
+          python -m pip install "Cython==0.29.36" "buildozer==1.5.0"
 
-      - name: Build Android APK
+      - name: Prepare Android SDK
+        run: |
+          mkdir -p "$HOME/.buildozer/android/platform"
+          SDK="$HOME/.buildozer/android/platform/android-sdk"
+          mkdir -p "$SDK"
+
+          yes | sdkmanager --sdk_root="$SDK" --licenses || true
+
+          sdkmanager --sdk_root="$SDK" \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;35.0.0"
+
+          echo "ANDROIDSDK=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
+      - name: Build APK
         run: |
           cd "$PROJECT"
-          buildozer android debug
+          yes | buildozer android debug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: ZETA-SHERLOCK-X-APK
-          path: app/**/bin/*.apk
+          path: ${{ env.PROJECT }}/bin/*.apk
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
