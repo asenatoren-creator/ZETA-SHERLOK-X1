@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-      - name: Download repository without git checkout
+      - name: Download repository
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -30,42 +30,68 @@ jobs:
 
       - name: Extract application project
         run: |
-          ZIP=$(find source -type f -iname "ZETA_SHERLOCK_X_project.zip" | head -n 1)
+          python3 <<'PY'
+          import zipfile
+          from pathlib import Path
 
-          if [ -n "$ZIP" ]; then
-            unzip -q "$ZIP" -d app
-          else
-            cp -r source/* app/
-          fi
+          source = Path("source")
+          app = Path("app")
+          app.mkdir(exist_ok=True)
 
-          SPEC=$(find app -name buildozer.spec | head -n 1)
+          archives = list(source.rglob("*.zip"))
 
-          if [ -z "$SPEC" ]; then
-            echo "ERROR: buildozer.spec not found"
-            find app -maxdepth 5 -type f
-            exit 1
-          fi
+          if not archives:
+              raise SystemExit("ERROR: ZIP archive not found")
 
-          PROJECT=$(dirname "$SPEC")
-          echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
+          for archive in archives:
+              print("Extracting:", archive.name)
+              with zipfile.ZipFile(archive) as z:
+                  z.extractall(app)
 
-          if [ ! -f "$PROJECT/main.py" ]; then
-            echo "ERROR: main.py not found"
-            exit 1
-          fi
+          for _ in range(5):
+              nested = list(app.rglob("*.zip"))
+              if not nested:
+                  break
+              for archive in nested:
+                  print("Extracting nested:", archive.name)
+                  with zipfile.ZipFile(archive) as z:
+                      z.extractall(app)
+                  archive.unlink()
 
-          python3 - "$SPEC" <<'PY'
-          import sys
-          p = sys.argv[1]
-          s = open(p).read()
-          s = s.replace(
+          specs = list(app.rglob("buildozer.spec"))
+
+          if not specs:
+              print("Files found:")
+              for p in app.rglob("*"):
+                  if p.is_file():
+                      print(p)
+              raise SystemExit("ERROR: buildozer.spec not found")
+
+          project = specs[0].parent
+          print("Project:", project)
+
+          if not (project / "main.py").is_file():
+              raise SystemExit("ERROR: main.py not found")
+
+          spec = specs[0]
+          content = spec.read_text()
+          content = content.replace(
               "\n[app]\n# Android network access",
               "\n# Android network access"
           )
-          s = s.replace("android.api = 35", "android.api = 34")
-          open(p, "w").write(s)
-          print("Build configuration prepared")
+          content = content.replace(
+              "android.api = 35",
+              "android.api = 34"
+          )
+          spec.write_text(content)
+
+          with open("project_path.txt", "w") as f:
+              f.write(str(project))
+
+          print("Project extracted successfully")
           PY
+
+          echo "PROJECT=$(cat project_path.txt)" >> "$GITHUB_ENV"
 
       - name: Install system dependencies
         run: |
