@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-  actions: write
 
 jobs:
   build:
@@ -19,45 +18,88 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            git zip unzip openjdk-17-jdk \
-            python3-pip python3-venv \
-            build-essential autoconf libtool \
-            pkg-config zlib1g-dev libncurses5-dev \
-            libncursesw5-dev libtinfo5 cmake
+            git zip unzip curl \
+            openjdk-17-jdk \
+            build-essential \
+            autoconf libtool \
+            pkg-config \
+            zlib1g-dev \
+            libncurses5-dev \
+            libncursesw5-dev \
+            cmake
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
-      - name: Download project
+      - name: Download repository
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p source app
-          curl -L \
+
+          curl -fL \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/${GITHUB_REPOSITORY}/zipball/${GITHUB_SHA}" \
-            -o source.zip
-          unzip -q source.zip -d source
+            -o repository.zip
 
-          find source -type f -name "*.zip" -print0 |
-          while IFS= read -r -d '' file; do
-            unzip -oq "$file" -d app
-          done
+          unzip -q repository.zip -d source
 
-          find app -type f -name "buildozer.spec" -print
-
-      - name: Locate Android project
+      - name: Extract application
         run: |
-          SPEC=$(find app -name buildozer.spec -print -quit)
-          if [ -z "$SPEC" ]; then
-            echo "ERROR: buildozer.spec not found"
+          python - <<'PY'
+          from pathlib import Path
+          import zipfile
+
+          source = Path("source")
+          app = Path("app")
+          app.mkdir(exist_ok=True)
+
+          archives = list(source.rglob("*.zip"))
+
+          if not archives:
+              raise SystemExit("ERROR: ZIP archive with application not found")
+
+          for archive in archives:
+              print("Extracting:", archive)
+              with zipfile.ZipFile(archive) as z:
+                  z.extractall(app)
+
+          # Extract nested ZIP archives, if present.
+          for _ in range(5):
+              nested = list(app.rglob("*.zip"))
+              if not nested:
+                  break
+
+              for archive in nested:
+                  print("Extracting nested archive:", archive)
+                  target = archive.parent / (archive.stem + "_extracted")
+                  target.mkdir(exist_ok=True)
+
+                  with zipfile.ZipFile(archive) as z:
+                      z.extractall(target)
+
+          specs = list(app.rglob("buildozer.spec"))
+
+          if not specs:
+              raise SystemExit("ERROR: buildozer.spec not found")
+
+          print("Project found:", specs[0].parent)
+          with open("project_path.txt", "w") as f:
+              f.write(str(specs[0].parent))
+          PY
+
+      - name: Locate project
+        run: |
+          PROJECT=$(cat project_path.txt)
+          echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
+
+          if [ ! -f "$PROJECT/main.py" ]; then
+            echo "ERROR: main.py not found in $PROJECT"
             exit 1
           fi
-
-          echo "PROJECT=$(dirname "$SPEC")" >> "$GITHUB_ENV"
 
       - name: Configure Buildozer
         run: |
@@ -67,55 +109,73 @@ jobs:
           from pathlib import Path
           import re
 
-          p = Path("buildozer.spec")
-          text = p.read_text(encoding="utf-8")
+          path = Path("buildozer.spec")
+          text = path.read_text(encoding="utf-8")
 
-          text = re.sub(
-              r"(?m)^android\.api\s*=.*$",
-              "android.api = 34",
-              text
+          # Remove the known duplicate [app] header.
+          text = text.replace(
+              "\n[app]\n# Android network access",
+              "\n# Android network access"
           )
 
-          text = re.sub(
-              r"(?m)^android\.build_tools_version\s*=.*$",
-              "android.build_tools_version = 35.0.0",
-              text
+          def set_option(text, key, value):
+              pattern = rf"(?m)^{re.escape(key)}\s*=.*$"
+
+              if re.search(pattern, text):
+                  return re.sub(pattern, f"{key} = {value}", text)
+
+              app_section = re.search(r"(?m)^\[app\]\s*$", text)
+              if not app_section:
+                  raise SystemExit("ERROR: [app] section not found")
+
+              next_section = re.search(
+                  r"(?m)^\[.+\]\s*$",
+                  text[app_section.end():]
+              )
+
+              insert_at = (
+                  app_section.end() + next_section.start()
+                  if next_section else len(text)
+              )
+
+              return (
+                  text[:insert_at].rstrip()
+                  + f"\n{key} = {value}\n"
+                  + text[insert_at:]
+              )
+
+          text = set_option(text, "android.api", "34")
+          text = set_option(
+              text,
+              "android.build_tools_version",
+              "35.0.0"
+          )
+          text = set_option(
+              text,
+              "android.accept_sdk_license",
+              "True"
           )
 
-          text = re.sub(
-              r"(?m)^android.accept_sdk_license\s*=.*$",
-              "android.accept_sdk_license = True",
-              text
-          )
+          path.write_text(text, encoding="utf-8")
 
-          if "android.api =" not in text:
-              text += "\nandroid.api = 34\n"
-
-          if "android.build_tools_version =" not in text:
-              text += "\nandroid.build_tools_version = 35.0.0\n"
-
-          if "android.accept_sdk_license =" not in text:
-              text += "\nandroid.accept_sdk_license = True\n"
-
-          p.write_text(text, encoding="utf-8")
+          print("Buildozer configuration:")
+          print(text)
           PY
-
-          cat buildozer.spec
 
       - name: Install Buildozer
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          python -m pip install "Cython==0.29.36" "buildozer==1.5.0"
+          python -m pip install \
+            "Cython==0.29.36" \
+            "buildozer==1.5.0"
 
-          
-
-      - name: Build APK
+      - name: Build Android APK
         run: |
           cd "$PROJECT"
-          yes | buildozer android debug
+          buildozer android debug
 
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ZETA-SHERLOCK-X-APK
           path: ${{ env.PROJECT }}/bin/*.apk
