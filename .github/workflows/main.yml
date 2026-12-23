@@ -186,7 +186,7 @@ jobs:
               "android.api": "34",
               "android.minapi": "24",
               "android.ndk": "27c",
-              "android.build_tools_version": "35.0.0",
+              "android.build_tools_version": "37.0.0",
               "android.accept_sdk_license": "True",
               "android.skip_update": "True",
           }
@@ -247,6 +247,7 @@ jobs:
           print("Android API:", parser.get("app", "android.api"))
           print("Android minimum API:", parser.get("app", "android.minapi"))
           print("Android NDK:", parser.get("app", "android.ndk"))
+          print("Android build-tools:", parser.get("app", "android.build_tools_version"))
           print("Android skip_update:", parser.get("app", "android.skip_update"))
 
           if parser.get("app", "android.minapi") != "24":
@@ -272,12 +273,11 @@ jobs:
           java -version
           java -version 2>&1 | grep -q '17'
 
-      - name: Preinstall stable build-tools
+      - name: Preinstall Android platform and build-tools
         run: |
           SDK_ROOT="$HOME/.buildozer/android/platform/android-sdk"
           mkdir -p "$SDK_ROOT"
 
-          # Если command-line tools ещё не распакованы, распакуем их вручную
           if [ ! -f "$SDK_ROOT/tools/bin/sdkmanager" ]; then
             echo "Command-line tools not found, downloading..."
             curl -fL "https://dl.google.com/android/repository/commandlinetools-linux-6514223_latest.zip" \
@@ -287,9 +287,13 @@ jobs:
 
           yes | "$SDK_ROOT/tools/bin/sdkmanager" \
             --sdk_root="$SDK_ROOT" \
+            "platforms;android-34" \
             "build-tools;37.0.0" || true
 
-          echo "Stable build-tools installation attempted."
+          echo "Android platform 34 and build-tools 37.0.0 installation attempted."
+
+          ls -la "$SDK_ROOT/platforms/" || true
+          ls -la "$SDK_ROOT/build-tools/" || true
 
       - name: Build Android APK
         id: build
