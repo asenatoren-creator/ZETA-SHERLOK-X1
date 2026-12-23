@@ -27,6 +27,8 @@ jobs:
             zlib1g-dev \
             libncurses5-dev \
             libncursesw5-dev \
+            libffi-dev \
+            libssl-dev \
             cmake
 
       - name: Set up Python
@@ -75,7 +77,9 @@ jobs:
                   break
 
               for archive in nested:
-                  target = archive.parent / (archive.stem + "_extracted")
+                  target = archive.parent / (
+                      archive.stem + "_extracted"
+                  )
                   target.mkdir(exist_ok=True)
 
                   with zipfile.ZipFile(archive) as z:
@@ -84,12 +88,17 @@ jobs:
           specs = list(app.rglob("buildozer.spec"))
 
           if not specs:
-              raise SystemExit("ERROR: buildozer.spec not found")
+              raise SystemExit(
+                  "ERROR: buildozer.spec not found"
+              )
 
           project = specs[0].parent
+
           print("Project:", project)
 
-          Path("project_path.txt").write_text(str(project))
+          Path("project_path.txt").write_text(
+              str(project)
+          )
           PY
 
       - name: Locate project
@@ -117,53 +126,10 @@ jobs:
           import configparser
 
           path = Path("buildozer.spec")
-          lines = path.read_text(encoding="utf-8-sig").splitlines()
 
-          result = []
-          app_found = False
-
-          for line in lines:
-              if re.match(r"^\s*\[app\]\s*(?:[#;].*)?$", line, re.I):
-                  if app_found:
-                      print("Removed duplicate [app] section header")
-                      continue
-
-                  app_found = True
-
-              result.append(line)
-
-          if not app_found:
-              raise SystemExit("ERROR: [app] section not found")
-
-          text = "\n".join(result) + "\n"
-
-          section = None
-          seen = set()
-          cleaned = []
-
-          for line in text.splitlines():
-              match = re.match(r"^\s*\[([^\]]+)\]\s*$", line)
-
-              if match:
-                  section = match.group(1).strip().lower()
-                  cleaned.append(line)
-                  continue
-
-              if section == "app":
-                  option = re.match(r"^\s*([^#;][^=]*)\s*=", line)
-
-                  if option:
-                      key = option.group(1).strip().lower()
-
-                      if key in seen:
-                          print("Removed duplicate option:", key)
-                          continue
-
-                      seen.add(key)
-
-              cleaned.append(line)
-
-          text = "\n".join(cleaned) + "\n"
+          text = path.read_text(
+              encoding="utf-8-sig"
+          )
 
           settings = {
               "requirements": (
@@ -171,39 +137,82 @@ jobs:
                   "kivy==2.3.1,"
                   "requests,"
                   "phonenumbers,"
-                  "dnspython,"
-                  "charset-normalizer==3.4.4"
+                  "dnspython"
               ),
               "android.api": "34",
               "android.minapi": "24",
               "android.ndk": "27c",
               "android.build_tools_version": "35.0.0",
               "android.accept_sdk_license": "True",
+              "p4a.branch": "develop",
           }
 
-          section_match = re.search(
+          lines = text.splitlines()
+
+          sections = []
+          current_section = None
+          output = []
+
+          for line in lines:
+              match = re.match(
+                  r"^\s*\[([^\]]+)\]\s*$",
+                  line
+              )
+
+              if match:
+                  current_section = (
+                      match.group(1).strip().lower()
+                  )
+
+              if (
+                  current_section == "app"
+                  and re.match(
+                      r"^\s*charset[-_]normalizer\s*=",
+                      line,
+                      re.I
+                  )
+              ):
+                  print(
+                      "Removing old charset-normalizer setting"
+                  )
+                  continue
+
+              output.append(line)
+
+          text = "\n".join(output) + "\n"
+
+          app_match = re.search(
               r"(?m)^\[app\]\s*$",
               text
           )
 
-          if not section_match:
-              raise SystemExit("ERROR: [app] section missing")
+          if not app_match:
+              raise SystemExit(
+                  "ERROR: [app] section not found"
+              )
 
           next_section = re.search(
               r"(?m)^\[[^\]]+\]\s*$",
-              text[section_match.end():]
+              text[app_match.end():]
           )
 
           end = (
-              section_match.end() + next_section.start()
-              if next_section else len(text)
+              app_match.end() + next_section.start()
+              if next_section
+              else len(text)
           )
 
-          app_text = text[section_match.end():end]
+          app_text = text[
+              app_match.end():end
+          ]
+
           remaining = text[end:]
 
           for key, value in settings.items():
-              pattern = rf"(?m)^\s*{re.escape(key)}\s*=.*$"
+              pattern = (
+                  rf"(?m)^\s*"
+                  rf"{re.escape(key)}\s*=.*$"
+              )
 
               if re.search(pattern, app_text):
                   app_text = re.sub(
@@ -212,15 +221,20 @@ jobs:
                       app_text
                   )
               else:
-                  app_text += f"\n{key} = {value}\n"
+                  app_text += (
+                      f"\n{key} = {value}\n"
+                  )
 
           text = (
-              text[:section_match.end()]
+              text[:app_match.end()]
               + app_text
               + remaining
           )
 
-          path.write_text(text, encoding="utf-8")
+          path.write_text(
+              text,
+              encoding="utf-8"
+          )
 
           parser = configparser.ConfigParser(
               interpolation=None,
@@ -230,26 +244,49 @@ jobs:
           parser.read_string(text)
 
           if not parser.has_section("app"):
-              raise SystemExit("ERROR: app section validation failed")
+              raise SystemExit(
+                  "ERROR: app section validation failed"
+              )
 
-          print("\nBuildozer configuration repaired.")
-          print("Requirements:", parser.get("app", "requirements"))
+          requirements = parser.get(
+              "app",
+              "requirements"
+          )
+
+          if "charset-normalizer" in requirements.lower():
+              raise SystemExit(
+                  "ERROR: charset-normalizer must not "
+                  "be explicitly listed"
+              )
+
+          if parser.get(
+              "app",
+              "android.minapi"
+          ) != "24":
+              raise SystemExit(
+                  "ERROR: android.minapi must be 24"
+              )
+
+          if parser.get(
+              "app",
+              "p4a.branch"
+          ) != "develop":
+              raise SystemExit(
+                  "ERROR: p4a.branch must be develop"
+              )
+
+          print("Configuration successfully updated.")
+          print("Requirements:", requirements)
           print("Android API:", parser.get("app", "android.api"))
-          print("Android minimum API:", parser.get("app", "android.minapi"))
-          print("Android NDK:", parser.get("app", "android.ndk"))
-
-          if parser.get("app", "android.minapi") != "24":
-              raise SystemExit("ERROR: android.minapi must be 24")
-
-          if "charset-normalizer==3.4.4" not in parser.get("app", "requirements"):
-              raise SystemExit("ERROR: charset-normalizer pin missing")
-
-          print("\nConfiguration validation successful.")
+          print("Minimum API:", parser.get("app", "android.minapi"))
+          print("NDK:", parser.get("app", "android.ndk"))
+          print("P4A branch:", parser.get("app", "p4a.branch"))
           PY
 
       - name: Install Buildozer
         run: |
-          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install --upgrade \
+            pip setuptools wheel
 
           python -m pip install \
             "Cython==0.29.36" \
@@ -269,9 +306,16 @@ jobs:
         run: |
           echo "Checking generated APK..."
 
-          find "$PROJECT/bin" -type f -name "*.apk" -print
+          find "$PROJECT/bin" \
+            -type f \
+            -name "*.apk" \
+            -print
 
-          APK_COUNT=$(find "$PROJECT/bin" -type f -name "*.apk" | wc -l)
+          APK_COUNT=$(
+            find "$PROJECT/bin" \
+              -type f \
+              -name "*.apk" | wc -l
+          )
 
           if [ "$APK_COUNT" -eq 0 ]; then
             echo "ERROR: APK was not generated"
