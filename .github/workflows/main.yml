@@ -1,3 +1,4 @@
+
 name: Build ZETA SHERLOCK X APK
 
 on:
@@ -118,7 +119,6 @@ jobs:
           path = Path("buildozer.spec")
           lines = path.read_text(encoding="utf-8-sig").splitlines()
 
-          # Удаляем повторные заголовки [app].
           result = []
           app_found = False
 
@@ -137,7 +137,6 @@ jobs:
 
           text = "\n".join(result) + "\n"
 
-          # Удаляем повторяющиеся параметры внутри [app].
           section = None
           seen = set()
           cleaned = []
@@ -166,8 +165,15 @@ jobs:
 
           text = "\n".join(cleaned) + "\n"
 
-          # Настройки Android.
           settings = {
+              "requirements": (
+                  "python3,"
+                  "kivy==2.3.1,"
+                  "requests,"
+                  "phonenumbers,"
+                  "dnspython,"
+                  "charset-normalizer==3.4.4"
+              ),
               "android.api": "34",
               "android.minapi": "24",
               "android.ndk": "27c",
@@ -216,7 +222,6 @@ jobs:
 
           path.write_text(text, encoding="utf-8")
 
-          # Проверяем конфигурацию.
           parser = configparser.ConfigParser(
               interpolation=None,
               strict=True
@@ -228,12 +233,16 @@ jobs:
               raise SystemExit("ERROR: app section validation failed")
 
           print("\nBuildozer configuration repaired.")
+          print("Requirements:", parser.get("app", "requirements"))
           print("Android API:", parser.get("app", "android.api"))
           print("Android minimum API:", parser.get("app", "android.minapi"))
           print("Android NDK:", parser.get("app", "android.ndk"))
 
           if parser.get("app", "android.minapi") != "24":
               raise SystemExit("ERROR: android.minapi must be 24")
+
+          if "charset-normalizer==3.4.4" not in parser.get("app", "requirements"):
+              raise SystemExit("ERROR: charset-normalizer pin missing")
 
           print("\nConfiguration validation successful.")
           PY
@@ -288,3 +297,4 @@ jobs:
           path: app/**/build.log
           if-no-files-found: warn
           retention-days: 30
+          
